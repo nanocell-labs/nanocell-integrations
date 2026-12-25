@@ -1,0 +1,151 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '@nanocell/*@*'
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Package name to publish (e.g. @nanocell/ai-sdk, @nanocell/harness-runtime)'
+        required: true
+        type: choice
+        options:
+          - '@nanocell/ai-sdk'
+          - '@nanocell/harness-runtime'
+      dry_run:
+        description: 'Run build, tests, and pnpm publish --dry-run without publishing'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Resolve target package and verify version
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_PKG: ${{ inputs.package }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const eventName = process.env.EVENT_NAME;
+            let pkgName;
+            let expectedVer = null;
+
+            if (eventName === "push") {
+              const ref = process.env.REF_NAME;
+              const at = ref.lastIndexOf("@");
+              if (at <= 0) throw new Error(`Invalid package tag format: ${ref}`);
+              pkgName = ref.slice(0, at);
+              expectedVer = ref.slice(at + 1);
+            } else {
+              pkgName = process.env.INPUT_PKG;
+            }
+
+            const packagesDir = "packages";
+            let matchedDir = null;
+            let matchedPkg = null;
+            for (const entry of fs.readdirSync(packagesDir)) {
+              const p = path.join(packagesDir, entry, "package.json");
+              if (!fs.existsSync(p)) continue;
+              const json = JSON.parse(fs.readFileSync(p, "utf8"));
+              if (json.name === pkgName) {
+                matchedDir = path.join(packagesDir, entry);
+                matchedPkg = json;
+                break;
+              }
+            }
+            if (!matchedPkg) {
+              throw new Error(`Package ${pkgName} not found under packages/*`);
+            }
+            if (expectedVer && matchedPkg.version !== expectedVer) {
+              throw new Error(`Tag version (${expectedVer}) does not match ${pkgName} package.json version (${matchedPkg.version})`);
+            }
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `name=${pkgName}\n`);
+            fs.appendFileSync(out, `version=${matchedPkg.version}\n`);
+            fs.appendFileSync(out, `dir=${matchedDir}\n`);
+            console.log(`Target: ${pkgName}@${matchedPkg.version} (${matchedDir})`);
+          '
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, typecheck, and test
+        run: |
+          pnpm build
+          pnpm typecheck
+          pnpm test
+
+      - name: Publish to npm (dry-run)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        env:
+          PKG_NAME: ${{ steps.target.outputs.name }}
+          PKG_VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          TAG_FLAG=""
+          if [[ "$PKG_VERSION" == *"-"* ]]; then
+            TAG_FLAG="--tag next"
+          fi
+          pnpm --filter "$PKG_NAME" publish --access public --no-git-checks --dry-run $TAG_FLAG
+
+      - name: Publish to npm
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PKG_NAME: ${{ steps.target.outputs.name }}
+          PKG_VERSION: ${{ steps.target.outputs.version }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [[ -n "$NPM_TOKEN" ]]; then
+            echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" >> ~/.npmrc
+            echo "Authenticating to npm via NPM_TOKEN secret"
+          else
+            echo "Authenticating to npm via GitHub Actions OIDC Trusted Publishing"
+          fi
+          TAG_FLAG=""
+          if [[ "$PKG_VERSION" == *"-"* ]]; then
+            TAG_FLAG="--tag next"
+          fi
+          PROVENANCE_FLAG=""
+          if [[ "$REPO_PRIVATE" == "false" ]]; then
+            PROVENANCE_FLAG="--provenance"
+          fi
+          pnpm --filter "$PKG_NAME" publish --access public --no-git-checks $PROVENANCE_FLAG $TAG_FLAG
+
+      - name: Create GitHub Release
+        if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PKG_VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [[ "$PKG_VERSION" == *"-"* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$GITHUB_REF_NAME" \
+            $PRERELEASE_FLAG \
+            --generate-notes

@@ -1,0 +1,18 @@
+packages:
+  - 'packages/*'
+
+allowBuilds:
+  '@mongodb-js/zstd': false
+  esbuild: true
+  node-liblzma: false
+
+minimumReleaseAgeExclude:
+  - '@nanocell/core@0.3.1'
+  - '@nanocell/native-darwin-arm64@0.3.1'
+  - '@nanocell/native-linux-arm64-gnu@0.3.1'
+  - '@nanocell/native-linux-x64-gnu@0.3.1'
+  - '@nanocell/native-win32-x64-msvc@0.3.1'
+  - '@nanocell/native@0.3.1'
+  - '@nanocell/toolbox@0.3.1'
+  - '@nanocell/vfs@0.3.1'
+  - '@nanocell/wasi-host@0.3.1'
